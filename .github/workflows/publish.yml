@@ -1,0 +1,98 @@
+name: publish
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Short SHA
+        id: sha
+        run: echo "short=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+
+      # Build once and load locally so the artifact we smoke-test is the exact
+      # artifact we push.
+      #
+      # provenance/sbom are disabled deliberately: build-push-action@v6
+      # defaults them to true, which makes buildx emit an image index with an
+      # attestation manifest. Combined with `load: true`, a later push fails
+      # with `unknown blob`. Same trap hit on the todyl-mcp image.
+      - name: Build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          provenance: false
+          sbom: false
+          tags: ghcr.io/${{ github.repository_owner }}/quickbase-mcp:ci
+
+      # Prove the built image actually speaks MCP before publishing it. Dummy
+      # credentials are fine: the server registers its tools and answers the
+      # handshake without contacting Quickbase.
+      - name: Smoke-test the built image
+        run: |
+          set -euo pipefail
+          docker run -d --name qb -p 8080:8080 \
+            -e QUICKBASE_REALM_HOST=example.quickbase.com \
+            -e QUICKBASE_USER_TOKEN=dummy \
+            ghcr.io/${{ github.repository_owner }}/quickbase-mcp:ci
+          for i in $(seq 1 30); do
+            curl -sf -o /dev/null http://localhost:8080/status && break
+            sleep 1
+          done
+
+          headers=$(mktemp)
+          curl -sf -X POST http://localhost:8080/mcp \
+            -H 'Content-Type: application/json' \
+            -H 'Accept: application/json, text/event-stream' \
+            -D "$headers" \
+            -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"ci","version":"1"}}}' \
+            > /dev/null
+          sid=$(grep -i '^mcp-session-id' "$headers" | tr -d '\r' | awk '{print $2}')
+          test -n "$sid"
+
+          curl -sf -X POST http://localhost:8080/mcp \
+            -H 'Content-Type: application/json' \
+            -H 'Accept: application/json, text/event-stream' \
+            -H "Mcp-Session-Id: $sid" \
+            -d '{"jsonrpc":"2.0","method":"notifications/initialized"}' > /dev/null
+
+          count=$(curl -sf -X POST http://localhost:8080/mcp \
+            -H 'Content-Type: application/json' \
+            -H 'Accept: application/json, text/event-stream' \
+            -H "Mcp-Session-Id: $sid" \
+            -d '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
+            | python3 -c 'import sys,json; print(len(json.load(sys.stdin)["result"]["tools"]))')
+
+          echo "tools/list returned $count tools"
+          # Pinned: upstream's README says 25, but check_configuration is never
+          # registered. A change here means the pinned version's surface moved
+          # and the catalog description + role allow lists need revisiting.
+          test "$count" = "24"
+          docker rm -f qb
+
+      - name: Push the tested artifact
+        run: |
+          docker tag ghcr.io/${{ github.repository_owner }}/quickbase-mcp:ci \
+                     ghcr.io/${{ github.repository_owner }}/quickbase-mcp:latest
+          docker tag ghcr.io/${{ github.repository_owner }}/quickbase-mcp:ci \
+                     ghcr.io/${{ github.repository_owner }}/quickbase-mcp:sha-${{ steps.sha.outputs.short }}
+          docker push ghcr.io/${{ github.repository_owner }}/quickbase-mcp:latest
+          docker push ghcr.io/${{ github.repository_owner }}/quickbase-mcp:sha-${{ steps.sha.outputs.short }}
