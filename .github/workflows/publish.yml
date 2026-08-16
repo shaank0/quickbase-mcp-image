@@ -46,6 +46,12 @@ jobs:
       # Prove the built image actually speaks MCP before publishing it. Dummy
       # credentials are fine: the server registers its tools and answers the
       # handshake without contacting Quickbase.
+      #
+      # THE LOOP BELOW IS THE POINT. The previous version of this step ran ONE
+      # handshake and passed against an image that could only ever serve one
+      # MCP session per process -- the gateway registered the backend and then
+      # served zero tools in production (2026-08-16). A single handshake cannot
+      # distinguish a working server from a latched one. Three can.
       - name: Smoke-test the built image
         run: |
           set -euo pipefail
@@ -58,34 +64,41 @@ jobs:
             sleep 1
           done
 
-          headers=$(mktemp)
-          curl -sf -X POST http://localhost:8080/mcp \
-            -H 'Content-Type: application/json' \
-            -H 'Accept: application/json, text/event-stream' \
-            -D "$headers" \
-            -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"ci","version":"1"}}}' \
-            > /dev/null
-          sid=$(grep -i '^mcp-session-id' "$headers" | tr -d '\r' | awk '{print $2}')
-          test -n "$sid"
+          init='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"ci","version":"1"}}}'
 
-          curl -sf -X POST http://localhost:8080/mcp \
-            -H 'Content-Type: application/json' \
-            -H 'Accept: application/json, text/event-stream' \
-            -H "Mcp-Session-Id: $sid" \
-            -d '{"jsonrpc":"2.0","method":"notifications/initialized"}' > /dev/null
+          # Each round is an INDEPENDENT client: handshake, then list tools with
+          # no session id (the server is stateless by design). Round 2 is what
+          # catches a re-latched transport; round 3 guards against a server that
+          # survives exactly two.
+          for round in 1 2 3; do
+            code=$(curl -s -o /tmp/init.json -w '%{http_code}' -X POST http://localhost:8080/mcp \
+              -H 'Content-Type: application/json' \
+              -H 'Accept: application/json, text/event-stream' \
+              -d "$init")
+            if [ "$code" != "200" ]; then
+              echo "handshake $round failed with HTTP $code:"
+              cat /tmp/init.json
+              echo
+              echo "A 400 'Server already initialized' here means the image is"
+              echo "serving one session per process again -- the exact defect"
+              echo "entrypoint.js exists to prevent. Do NOT publish this build."
+              docker logs qb
+              exit 1
+            fi
 
-          count=$(curl -sf -X POST http://localhost:8080/mcp \
-            -H 'Content-Type: application/json' \
-            -H 'Accept: application/json, text/event-stream' \
-            -H "Mcp-Session-Id: $sid" \
-            -d '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
-            | python3 -c 'import sys,json; print(len(json.load(sys.stdin)["result"]["tools"]))')
+            count=$(curl -sf -X POST http://localhost:8080/mcp \
+              -H 'Content-Type: application/json' \
+              -H 'Accept: application/json, text/event-stream' \
+              -d '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
+              | python3 -c 'import sys,json; print(len(json.load(sys.stdin)["result"]["tools"]))')
 
-          echo "tools/list returned $count tools"
-          # Pinned: upstream's README says 25, but check_configuration is never
-          # registered. A change here means the pinned version's surface moved
-          # and the catalog description + role allow lists need revisiting.
-          test "$count" = "24"
+            echo "handshake $round: tools/list returned $count tools"
+            # Pinned: upstream's README says 25, but check_configuration is never
+            # registered. A change here means the pinned version's surface moved
+            # and the catalog description + role allow lists need revisiting.
+            test "$count" = "24"
+          done
+
           docker rm -f qb
 
       - name: Push the tested artifact
