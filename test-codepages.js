@@ -6,7 +6,14 @@
 const assert = require("assert");
 const http = require("http");
 
-const PAGE_SRC = `<html><script>const qb = "a & b"; if (1 < 2) {}</script></html>`;
+const PAGE_SRC = `<html><script>\nconst qb = "a & b"; if (1 < 2) {}\nconst lit = "<BR/>";\n</script></html>`;
+const esc = (t) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+// Exactly how a live realm answered (2026-12-04): envelope, escaped body,
+// "<BR/>" before every newline, CRLF + tab around the closing tag.
+const envelope = (src) =>
+  `<?xml version="1.0" ?>\r\n<qdbapi>\r\n\t<action>API_GetDBPage</action>\r\n\t<errcode>0</errcode>\r\n\t<errtext>No error</errtext>\r\n\t<pagebody>\n` +
+  esc(src).replace(/\n/g, "<BR/>\n") +
+  `\r\n\t</pagebody>\r\n</qdbapi>\r\n`;
 const seen = [];
 
 const server = http.createServer((req, res) => {
@@ -27,7 +34,8 @@ const server = http.createServer((req, res) => {
 <qdbapi><action>API_ListDBPages</action><errcode>0</errcode><errtext>No error</errtext>
 <pages>
   <page id="2" type="1">default.html</page>
-  <page id="6" type="3">My &amp; Page.js</page>
+  <page id="6" type="Text">My &amp; Page.js</page>
+  <page id="101" type="Home Page">Default Dashboard</page>
 </pages></qdbapi>`
       );
     }
@@ -37,8 +45,11 @@ const server = http.createServer((req, res) => {
           `<?xml version="1.0" ?><qdbapi><action>API_GetDBPage</action><errcode>24</errcode><errtext>No such page</errtext><errdetail>Page 99 not found</errdetail></qdbapi>`
         );
       }
-      res.setHeader("Content-Type", "text/html");
-      return res.end(PAGE_SRC);
+      if (body.includes("<pageID>bare</pageID>")) {
+        res.setHeader("Content-Type", "text/html");
+        return res.end(PAGE_SRC);
+      }
+      return res.end(envelope(PAGE_SRC));
     }
     res.statusCode = 400;
     res.end("bad action");
@@ -58,10 +69,11 @@ async function main() {
   assert.strictEqual(list.success, true, JSON.stringify(list));
   assert.deepStrictEqual(list.data, {
     app_id: "bdefault1",
-    count: 2,
+    count: 3,
     pages: [
       { id: 2, name: "default.html", type: "xsl_stylesheet_or_html" },
-      { id: 6, name: "My & Page.js", type: "uploaded_page" },
+      { id: 6, name: "My & Page.js", type: "Text" },
+      { id: 101, name: "Default Dashboard", type: "Home Page" },
     ],
   });
   assert.strictEqual(seen.at(-1).url, "/db/bdefault1");
@@ -73,6 +85,10 @@ async function main() {
   assert.strictEqual(got.data.app_id, "bother22");
   assert.strictEqual(seen.at(-1).url, "/db/bother22");
   assert(seen.at(-1).body.includes("<pageID>6</pageID>"));
+
+  // a bare (non-envelope) page is still returned verbatim
+  const bare = await new GetCodePageTool(client).execute({ page_id: "bare" });
+  assert.strictEqual(bare.data.content, PAGE_SRC);
 
   // get by NAME is escaped into the XML body
   await new GetCodePageTool(client).execute({ page_id: "a<b>.js" });

@@ -35,11 +35,38 @@ const MAX_PAGE_BYTES = 5 * 1024 * 1024;
 
 const TIMEOUT_MS = 30000;
 
+// Live realms report the type as a word ("Text", "Home Page"); older docs
+// show numbers. Map numbers, pass words through.
 const PAGE_TYPES = {
   1: "xsl_stylesheet_or_html",
   2: "exact_form",
   3: "uploaded_page",
 };
+
+function pageType(raw) {
+  if (raw === undefined) return "unknown";
+  return /^\d+$/.test(raw) ? PAGE_TYPES[Number(raw)] || `type_${raw}` : raw;
+}
+
+/**
+ * A live API_GetDBPage answers with an envelope, not the bare page:
+ *   <qdbapi>...<errcode>0</errcode>...<pagebody>ESCAPED SOURCE</pagebody></qdbapi>
+ * where the source is entity-escaped and Quickbase inserts "<BR/>" before
+ * every newline (observed 2026-12-04: 2189 of 2191 newlines, the other two
+ * being the envelope's own). A literal "<BR/>" in the page itself arrives
+ * escaped as &lt;BR/&gt;, so every unescaped <BR/> is Quickbase's and is
+ * safe to drop. Returns undefined when there is no <pagebody>.
+ */
+function extractPageBody(xml) {
+  const m = /<pagebody>([\s\S]*?)<\/pagebody>/.exec(xml);
+  if (!m) return undefined;
+  const body = m[1]
+    .replace(/^\r?\n/, "")
+    .replace(/\r?\n\t*$/, "")
+    .replace(/<BR\/>(\r?\n)/g, "$1")
+    .replace(/<BR\/>/g, "\n");
+  return xmlUnescape(body);
+}
 
 function xmlEscape(s) {
   return String(s)
@@ -177,11 +204,10 @@ class ListCodePagesTool extends BaseTool {
       for (const a of m[1].matchAll(/(\w+)="([^"]*)"/g)) {
         attrs[a[1]] = xmlUnescape(a[2]);
       }
-      const typeNum = Number(attrs.type);
       pages.push({
         id: Number(attrs.id),
         name: xmlUnescape(m[2].trim()),
-        type: PAGE_TYPES[typeNum] || `type_${attrs.type}`,
+        type: pageType(attrs.type),
       });
     }
     return { app_id: appId, count: pages.length, pages };
@@ -218,10 +244,12 @@ class GetCodePageTool extends BaseTool {
     const pageId = String(params.page_id ?? "").trim();
     if (!pageId) throw new Error("page_id is required");
 
-    const content = await xmlApi(this.client, appId, "API_GetDBPage", {
+    const raw = await xmlApi(this.client, appId, "API_GetDBPage", {
       pageID: pageId,
     });
-    throwIfXmlError("API_GetDBPage", content);
+    throwIfXmlError("API_GetDBPage", raw);
+    // Envelope (what live realms send) or, defensively, the bare page.
+    const content = extractPageBody(raw) ?? raw;
     return {
       app_id: appId,
       page_id: pageId,
@@ -242,5 +270,5 @@ module.exports = {
   ListCodePagesTool,
   GetCodePageTool,
   // exported for tests
-  _internal: { xmlEscape, xmlUnescape, throwIfXmlError, DBID_RE },
+  _internal: { xmlEscape, xmlUnescape, throwIfXmlError, extractPageBody, pageType, DBID_RE },
 };
