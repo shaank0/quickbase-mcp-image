@@ -36,11 +36,15 @@ RUN npm install --omit=dev --no-package-lock \
       "@modelcontextprotocol/sdk@${MCP_SDK_VERSION}" \
  && npm cache clean --force
 
-COPY entrypoint.js verify-contract.js /app/
+COPY entrypoint.js codepages.js verify-contract.js test-codepages.js /app/
 
 # Fail the BUILD, not a production handshake, if a version bump moves anything
 # entrypoint.js depends on. See verify-contract.js for what is checked and why.
 RUN node /app/verify-contract.js "${MCP_SDK_VERSION}"
+
+# Exercise the code-page tools against a local mock of Quickbase's XML API.
+# Runs offline (127.0.0.1 only); a failure fails the build.
+RUN node /app/test-codepages.js
 
 RUN chown -R node:node /app
 

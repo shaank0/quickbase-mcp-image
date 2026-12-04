@@ -93,10 +93,11 @@ jobs:
               | python3 -c 'import sys,json; print(len(json.load(sys.stdin)["result"]["tools"]))')
 
             echo "handshake $round: tools/list returned $count tools"
-            # Pinned: upstream's README says 25, but check_configuration is never
-            # registered. A change here means the pinned version's surface moved
-            # and the catalog description + role allow lists need revisiting.
-            test "$count" = "24"
+            # Pinned: 24 upstream tools (README says 25, but check_configuration
+            # is never registered) + our 2 code-page tools (codepages.js). A
+            # change here means the pinned version's surface moved and the
+            # catalog description + role allow lists need revisiting.
+            test "$count" = "26"
           done
 
           docker rm -f qb

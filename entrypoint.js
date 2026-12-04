@@ -45,6 +45,7 @@ const {
   createMcpServer,
   registerMcpTools,
 } = require("mcp-quickbase/dist/mcp");
+const { registerCodePageTools } = require("./codepages");
 
 const PORT = parseInt(process.env.PORT || "8080", 10);
 
@@ -89,6 +90,8 @@ function buildClient() {
   const client = new QuickbaseClient(config);
   const cache = new CacheService(config.cacheTtl, config.cacheEnabled);
   initializeTools(client, cache);
+  // Ours, not upstream's: code-page tools over the XML API (see codepages.js).
+  registerCodePageTools(client, toolRegistry);
   return config;
 }
 

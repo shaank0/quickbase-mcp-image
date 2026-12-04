@@ -24,6 +24,7 @@ const mcp = require("mcp-quickbase/dist/mcp");
 const tools = require("mcp-quickbase/dist/tools");
 const client = require("mcp-quickbase/dist/client/quickbase");
 const cache = require("mcp-quickbase/dist/utils/cache");
+const base = require("mcp-quickbase/dist/tools/base");
 
 const requiredFunctions = {
   "mcp.createMcpServer": mcp.createMcpServer,
@@ -31,6 +32,9 @@ const requiredFunctions = {
   "tools.initializeTools": tools.initializeTools,
   "client.QuickbaseClient": client.QuickbaseClient,
   "cache.CacheService": cache.CacheService,
+  // codepages.js extends this and reads client.getConfig().
+  "base.BaseTool": base.BaseTool,
+  "QuickbaseClient.prototype.getConfig": client.QuickbaseClient.prototype.getConfig,
 };
 
 for (const [name, fn] of Object.entries(requiredFunctions)) {

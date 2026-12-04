@@ -55,12 +55,14 @@ The tool-count assertion is also intentional: if a new upstream version changes 
 
 ## Tools
 
-24 tools. Note upstream's README advertises 25 — `check_configuration` is documented but never registered.
+26 tools: 24 from upstream (its README advertises 25 — `check_configuration` is documented but never registered) plus 2 of ours.
 
-Read-ish: `test_connection`, `list_tables`, `get_table_fields`, `get_field`, `get_relationships`, `query_records`, `run_report`, `download_file`.
+**Ours — code pages** (`codepages.js`): `list_code_pages` and `get_code_page`. Upstream only uses the JSON REST API, which has no code-page endpoint, so these call the legacy XML API (`API_ListDBPages`, `API_GetDBPage`) with the same realm and user token. Read-only; no page is ever written. Like `entrypoint.js`, they extend upstream's exported `BaseTool` and register in its `toolRegistry` — upstream's package is still installed untouched. `test-codepages.js` runs them against a local mock of the XML API during `docker build`.
+
+Read-ish: `list_code_pages`, `get_code_page`, `test_connection`, `list_tables`, `get_table_fields`, `get_field`, `get_relationships`, `query_records`, `run_report`, `download_file`.
 
 Write: `create_*`, `update_*`, `bulk_*`, `upload_file`, and `delete_field` / `delete_relationship` — the last two are destructive to data and app structure, not just records.
 
 ## License
 
-The Dockerfile and workflow here are MIT. The packaged software is MCP-Quickbase, MIT, © its authors.
+The Dockerfile, workflow and scripts here are MIT. The packaged software is MCP-Quickbase, MIT, © its authors.
